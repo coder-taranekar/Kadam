@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { X, Bell, Smartphone, Copy, Check, LogOut } from "lucide-react";
 import type { DashboardPayload } from "@/lib/client-types";
-import type { DietType, LanguageMode } from "@/lib/types";
+import type { DietType, FitnessLevel, LanguageMode } from "@/lib/types";
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -27,14 +27,20 @@ export function SettingsSheet({
   onRefresh: () => Promise<void>;
   onLoggedOut: () => void;
 }) {
-  const { profile } = data;
+  const { profile, todayLog } = data;
   const [name, setName] = useState(profile.name);
+  const [targetWeight, setTargetWeight] = useState(String(profile.target_weight_kg));
   const [stepGoal, setStepGoal] = useState(String(profile.step_goal));
   const [waterGoal, setWaterGoal] = useState(String(profile.water_goal_glasses));
   const [dietType, setDietType] = useState<DietType>(profile.diet_type);
+  const [dislikesText, setDislikesText] = useState(profile.dislikes.join(", "));
+  const [fitnessLevel, setFitnessLevel] = useState<FitnessLevel>(profile.fitness_level);
   const [languageMode, setLanguageMode] = useState<LanguageMode>(profile.language_mode);
+  const [startHour, setStartHour] = useState(profile.reminder_start_hour);
+  const [endHour, setEndHour] = useState(profile.reminder_end_hour);
   const [intervalMins, setIntervalMins] = useState(profile.reminder_interval_mins);
   const [saving, setSaving] = useState(false);
+  const [saveErr, setSaveErr] = useState("");
   const [pushMsg, setPushMsg] = useState("");
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
@@ -51,21 +57,38 @@ export function SettingsSheet({
   async function saveSettings(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
+    setSaveErr("");
     try {
-      await fetch("/api/profile", {
+      const dislikes = dislikesText
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      const res = await fetch("/api/profile", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: name.trim() || "Friend",
+          target_weight_kg: Number(targetWeight) || profile.target_weight_kg,
           step_goal: Number(stepGoal) || 10000,
           water_goal_glasses: Number(waterGoal) || 10,
           diet_type: dietType,
+          dislikes,
+          fitness_level: fitnessLevel,
           language_mode: languageMode,
+          reminder_start_hour: startHour,
+          reminder_end_hour: endHour,
           reminder_interval_mins: intervalMins,
         }),
       });
+      if (!res.ok) {
+        setSaveErr("Could not save settings. Please try again.");
+        return;
+      }
       await onRefresh();
       onClose();
+    } catch {
+      setSaveErr("Network error while saving.");
     } finally {
       setSaving(false);
     }
@@ -82,37 +105,49 @@ export function SettingsSheet({
       setPushMsg("On iPhone, tap Share → Add to Home Screen first, then open from Home Screen.");
       return;
     }
-    const perm = await Notification.requestPermission();
-    if (perm !== "granted") {
-      setPushMsg("Notification permission was not granted.");
-      return;
-    }
-    const reg = await navigator.serviceWorker.ready;
-    const sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource,
-    });
-    const res = await fetch("/api/push/subscribe", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(sub.toJSON()),
-    });
-    if (res.ok) {
-      setPushMsg("Subscribed! Water reminders are active.");
-      await onRefresh();
-    } else {
-      setPushMsg("Could not save subscription.");
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        setPushMsg("Notification permission was not granted.");
+        return;
+      }
+      const reg = await navigator.serviceWorker.ready;
+      if (!reg.pushManager) {
+        setPushMsg("Open the app from your iPhone Home Screen to enable Web Push.");
+        return;
+      }
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource,
+      });
+      const res = await fetch("/api/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sub.toJSON()),
+      });
+      if (res.ok) {
+        setPushMsg("Subscribed! Water reminders are active.");
+        await onRefresh();
+      } else {
+        setPushMsg("Could not save subscription.");
+      }
+    } catch (err) {
+      setPushMsg(err instanceof Error ? err.message : "Could not enable iPhone notifications.");
     }
   }
 
   async function sendTestPush() {
     setPushMsg("");
-    const res = await fetch("/api/push/test", { method: "POST" });
-    const body = (await res.json().catch(() => ({}))) as { sent?: number; error?: string };
-    if (res.ok) {
-      setPushMsg(`Sent test notification (${body.sent ?? 1}).`);
-    } else {
-      setPushMsg(body.error || "Test failed.");
+    try {
+      const res = await fetch("/api/push/test", { method: "POST" });
+      const body = (await res.json().catch(() => ({}))) as { sent?: number; error?: string };
+      if (res.ok) {
+        setPushMsg(`Sent test notification (${body.sent ?? 1}).`);
+      } else {
+        setPushMsg(body.error || "Test failed.");
+      }
+    } catch {
+      setPushMsg("Network error while sending test.");
     }
   }
 
@@ -190,7 +225,14 @@ export function SettingsSheet({
                 Apple Health Step Auto-Sync
               </span>
               <span className="font-mono-num text-[11px] text-[var(--sage)]">
-                {data.shortcutConfigured ? "Token set" : "Set STEPS_SYNC_TOKEN"}
+                {todayLog.steps_synced_at
+                  ? `Last: ${new Date(todayLog.steps_synced_at).toLocaleTimeString([], {
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })}`
+                  : data.shortcutConfigured
+                    ? "Ready"
+                    : "Set STEPS_SYNC_TOKEN"}
               </span>
             </div>
             <ol className="mt-2 list-inside list-decimal space-y-1 text-xs leading-relaxed text-[var(--muted)]">
@@ -231,16 +273,14 @@ export function SettingsSheet({
                 />
               </div>
               <div>
-                <label className="text-[11px] text-[var(--muted)]">Reminder Every</label>
-                <select
-                  value={intervalMins}
-                  onChange={(e) => setIntervalMins(Number(e.target.value))}
+                <label className="text-[11px] text-[var(--muted)]">Goal Weight (kg)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={targetWeight}
+                  onChange={(e) => setTargetWeight(e.target.value)}
                   className="font-mono-num mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none"
-                >
-                  <option value={60}>60 min</option>
-                  <option value={90}>90 min</option>
-                  <option value={120}>120 min</option>
-                </select>
+                />
               </div>
               <div>
                 <label className="text-[11px] text-[var(--muted)]">Step Goal</label>
@@ -262,13 +302,56 @@ export function SettingsSheet({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="text-[11px] text-[var(--muted)]">Start Hour</label>
+                <select
+                  value={startHour}
+                  onChange={(e) => setStartHour(Number(e.target.value))}
+                  className="font-mono-num mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-xs outline-none"
+                >
+                  {[6, 7, 8, 9, 10, 11].map((h) => (
+                    <option key={h} value={h}>
+                      {String(h).padStart(2, "0")}:00
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] text-[var(--muted)]">Sleep Cut-Off</label>
+                <select
+                  value={endHour}
+                  onChange={(e) => setEndHour(Number(e.target.value))}
+                  className="font-mono-num mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-xs outline-none"
+                >
+                  {[20, 21, 22, 23].map((h) => (
+                    <option key={h} value={h}>
+                      {String(h).padStart(2, "0")}:00
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] text-[var(--muted)]">Interval</label>
+                <select
+                  value={intervalMins}
+                  onChange={(e) => setIntervalMins(Number(e.target.value))}
+                  className="font-mono-num mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-xs outline-none"
+                >
+                  <option value={60}>60m</option>
+                  <option value={90}>90m</option>
+                  <option value={120}>120m</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="text-[11px] text-[var(--muted)]">Diet</label>
                 <select
                   value={dietType}
                   onChange={(e) => setDietType(e.target.value as DietType)}
-                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-xs outline-none"
                 >
                   <option value="veg">Pure Veg</option>
                   <option value="eggetarian">Veg + Eggs</option>
@@ -276,17 +359,41 @@ export function SettingsSheet({
                 </select>
               </div>
               <div>
-                <label className="text-[11px] text-[var(--muted)]">Coach Language</label>
+                <label className="text-[11px] text-[var(--muted)]">Level</label>
+                <select
+                  value={fitnessLevel}
+                  onChange={(e) => setFitnessLevel(e.target.value as FitnessLevel)}
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-xs outline-none"
+                >
+                  <option value="beginner">Beginner</option>
+                  <option value="intermediate">Intermediate</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] text-[var(--muted)]">Coach</label>
                 <select
                   value={languageMode}
                   onChange={(e) => setLanguageMode(e.target.value as LanguageMode)}
-                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-2 py-2 text-xs outline-none"
                 >
                   <option value="hinglish">Hinglish</option>
                   <option value="english">English</option>
                 </select>
               </div>
             </div>
+
+            <div>
+              <label className="text-[11px] text-[var(--muted)]">Dislikes / Avoid (comma separated)</label>
+              <input
+                type="text"
+                value={dislikesText}
+                onChange={(e) => setDislikesText(e.target.value)}
+                placeholder="e.g. paneer, fish"
+                className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs outline-none"
+              />
+            </div>
+
+            {saveErr && <p className="text-xs font-medium text-[var(--accent)]">{saveErr}</p>}
 
             <button
               type="submit"

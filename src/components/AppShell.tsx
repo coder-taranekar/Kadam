@@ -39,6 +39,17 @@ export function AppShell() {
 
   useEffect(() => {
     loadDashboard();
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        loadDashboard();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", loadDashboard);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", loadDashboard);
+    };
   }, [loadDashboard]);
 
   if (!authChecked) {

@@ -122,4 +122,11 @@ describe("shouldSendWaterReminder", () => {
     expect(copy.title.length).toBeGreaterThan(0);
     expect(copy.body).toContain("3/10");
   });
+
+  it("sends on aligned cron tick even if previous push finished 2 minutes late", () => {
+    const profile60 = { ...baseProfile, reminder_interval_mins: 60 };
+    const tick = new Date("2026-12-05T08:00:00Z"); // 13:30 IST
+    const lastNotified = "2026-12-05T07:02:00Z"; // 58 mins ago (within 5-min cron jitter grace)
+    expect(shouldSendWaterReminder(profile60, null, lastNotified, tick).send).toBe(true);
+  });
 });

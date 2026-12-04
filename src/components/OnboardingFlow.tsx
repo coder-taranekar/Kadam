@@ -22,9 +22,11 @@ export function OnboardingFlow({
   const [startHour, setStartHour] = useState(profile.reminder_start_hour);
   const [endHour, setEndHour] = useState(profile.reminder_end_hour);
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
 
   async function finishSetup() {
     setSaving(true);
+    setErrorMsg("");
     try {
       const weightNow = Number(currentWeight) || 68;
       const weightGoal = Number(targetWeight) || 58;
@@ -33,7 +35,7 @@ export function OnboardingFlow({
         .map((s) => s.trim())
         .filter(Boolean);
 
-      await fetch("/api/profile", {
+      const res = await fetch("/api/profile", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -50,7 +52,13 @@ export function OnboardingFlow({
           reminder_end_hour: endHour,
         }),
       });
+      if (!res.ok) {
+        setErrorMsg("Could not save profile. Please try again.");
+        return;
+      }
       onComplete();
+    } catch {
+      setErrorMsg("Network error while saving profile.");
     } finally {
       setSaving(false);
     }
@@ -298,6 +306,9 @@ export function OnboardingFlow({
         )}
       </div>
 
+      {errorMsg && (
+        <p className="mt-4 text-center text-xs font-medium text-[var(--accent)]">{errorMsg}</p>
+      )}
       <div className="mt-8 flex items-center gap-3">
         {step > 1 && (
           <button

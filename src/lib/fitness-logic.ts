@@ -96,6 +96,7 @@ export function shouldSendWaterReminder(
   }
 
   const cooldownMs = Math.max(30, profile.reminder_interval_mins) * 60 * 1000;
+  const notifyCooldownMs = Math.max(25 * 60 * 1000, cooldownMs - 5 * 60 * 1000);
   const nowMs = now.getTime();
 
   if (log?.last_water_at) {
@@ -107,7 +108,7 @@ export function shouldSendWaterReminder(
 
   if (lastNotifiedAt) {
     const elapsed = nowMs - new Date(lastNotifiedAt).getTime();
-    if (elapsed < cooldownMs) {
+    if (elapsed < notifyCooldownMs) {
       return { send: false, reason: "notified_recently" };
     }
   }

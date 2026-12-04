@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { createSessionCookieValue, SESSION_COOKIE_NAME } from "@/lib/auth";
 import { getStore } from "@/lib/db";
 import { requireSession, resolveDateParam } from "@/lib/route-helpers";
 import { computeStreak } from "@/lib/fitness-logic";
@@ -16,7 +17,7 @@ export async function GET(req: Request) {
 
   const [todayLogRaw, recentLogs, plans, mealLogs, measurements, pushSubs] = await Promise.all([
     store.getDailyLog(date),
-    store.listRecentLogs(30),
+    store.listRecentLogs(90),
     store.getWorkoutPlans(),
     store.getMealLogs(date),
     store.getMeasurements(12),
@@ -29,7 +30,7 @@ export async function GET(req: Request) {
   const daySeed = Number(date.replace(/-/g, "")) % 10;
   const suggestedMeals = getMealsForDay(profile.diet_type, profile.dislikes, daySeed);
 
-  return NextResponse.json({
+  const res = NextResponse.json({
     date,
     profile,
     todayLog,
@@ -43,6 +44,20 @@ export async function GET(req: Request) {
     shortcutConfigured: Boolean(process.env.STEPS_SYNC_TOKEN?.trim()),
     llmConfigured: Boolean(process.env.LLM_API_KEY?.trim()),
   });
+
+  // Refresh 30-day rolling TTL on active dashboard loads.
+  try {
+    res.cookies.set(SESSION_COOKIE_NAME, createSessionCookieValue(), {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 30 * 24 * 60 * 60,
+    });
+  } catch {
+    // Ignore when running outside configured secret context in tests
+  }
+  return res;
 }
 
 export async function PATCH(req: Request) {

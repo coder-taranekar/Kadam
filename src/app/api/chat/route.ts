@@ -25,7 +25,7 @@ export async function POST(req: Request) {
   const profile = await store.getProfile();
   const date = await resolveDateParam(body.date);
   const [recentLogs, history, existingLog] = await Promise.all([
-    store.listRecentLogs(30),
+    store.listRecentLogs(90),
     store.getChatMessages(20),
     store.getDailyLog(date),
   ]);

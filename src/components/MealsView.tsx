@@ -18,6 +18,12 @@ const DIET_LABELS: Record<DietType, string> = {
   nonveg: "Non-Veg Included",
 };
 
+function isCompatibleDiet(tag: DietType, userDiet: DietType): boolean {
+  if (userDiet === "veg") return tag === "veg";
+  if (userDiet === "eggetarian") return tag === "veg" || tag === "eggetarian";
+  return true;
+}
+
 export function MealsView({
   data,
   onRefresh,
@@ -29,6 +35,7 @@ export function MealsView({
   const [busySlot, setBusySlot] = useState<string | null>(null);
   const [customSlot, setCustomSlot] = useState<MealSlot | null>(null);
   const [customTitle, setCustomTitle] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
 
   const [weightKg, setWeightKg] = useState(String(profile.current_weight_kg));
   const [waistIn, setWaistIn] = useState(
@@ -41,12 +48,17 @@ export function MealsView({
 
   async function switchDiet(diet: DietType) {
     setBusySlot("diet");
+    setErrorMsg("");
     try {
-      await fetch("/api/profile", {
+      const res = await fetch("/api/profile", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ diet_type: diet }),
       });
+      if (!res.ok) {
+        setErrorMsg("Could not update diet preference.");
+        return;
+      }
       await onRefresh();
     } finally {
       setBusySlot(null);
@@ -61,8 +73,9 @@ export function MealsView({
     notes = ""
   ) {
     setBusySlot(slot);
+    setErrorMsg("");
     try {
-      await fetch("/api/meals", {
+      const res = await fetch("/api/meals", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -74,6 +87,10 @@ export function MealsView({
           notes,
         }),
       });
+      if (!res.ok) {
+        setErrorMsg("Could not update meal. Please retry.");
+        return;
+      }
       setCustomSlot(null);
       setCustomTitle("");
       await onRefresh();
@@ -85,8 +102,9 @@ export function MealsView({
   async function saveCheckIn(e: React.FormEvent) {
     e.preventDefault();
     setSavingCheckin(true);
+    setErrorMsg("");
     try {
-      await fetch("/api/measurements", {
+      const res = await fetch("/api/measurements", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -96,6 +114,10 @@ export function MealsView({
           thigh_in: thighIn ? Number(thighIn) : null,
         }),
       });
+      if (!res.ok) {
+        setErrorMsg("Could not log check-in.");
+        return;
+      }
       await onRefresh();
     } finally {
       setSavingCheckin(false);
@@ -104,17 +126,35 @@ export function MealsView({
 
   const orderedSlots: MealSlot[] = ["breakfast", "lunch", "snack", "dinner"];
 
+  // Sparkline points (chronological oldest -> newest)
+  const chartPoints = [...measurements].slice(0, 8).reverse();
+  const weights = chartPoints.map((m) => Number(m.weight_kg));
+  const minW = weights.length ? Math.min(...weights) - 0.5 : 0;
+  const maxW = weights.length ? Math.max(...weights) + 0.5 : 1;
+  const spanW = Math.max(1, maxW - minW);
+  const svgPoints = chartPoints
+    .map((m, i) => {
+      const x = chartPoints.length === 1 ? 120 : (i / (chartPoints.length - 1)) * 220 + 10;
+      const y = 44 - ((Number(m.weight_kg) - minW) / spanW) * 34;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+
   return (
     <div className="animate-enter space-y-4">
+      {errorMsg && (
+        <p className="rounded-xl border border-[var(--accent)] bg-[var(--accent-soft)] px-3 py-2 text-xs font-medium text-[var(--accent)]">
+          {errorMsg}
+        </p>
+      )}
+
       {/* Diet Selector Header */}
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-lg font-semibold tracking-[-0.02em]">What Should I Eat?</h2>
-            <p className="text-xs text-[var(--muted)]">
-              Indian home food • Toggle Veg / Eggs / Non-Veg anytime
-            </p>
-          </div>
+        <div>
+          <h2 className="text-lg font-semibold tracking-[-0.02em]">What Should I Eat?</h2>
+          <p className="text-xs text-[var(--muted)]">
+            Indian home food • Toggle Veg / Eggs / Non-Veg anytime
+          </p>
         </div>
         <div className="mt-3 grid grid-cols-3 gap-2">
           {(["veg", "eggetarian", "nonveg"] as const).map((d) => (
@@ -138,7 +178,12 @@ export function MealsView({
       {/* 4 Meal Slot Cards */}
       <section className="space-y-2.5">
         {orderedSlots.map((slot) => {
-          const logged = mealLogs.find((m) => m.slot === slot);
+          const rawLogged = mealLogs.find((m) => m.slot === slot);
+          const logged =
+            rawLogged &&
+            (rawLogged.status !== "planned" || isCompatibleDiet(rawLogged.diet_tag, profile.diet_type))
+              ? rawLogged
+              : undefined;
           const suggestion = suggestedMeals[slot];
           const displayTitle = logged?.meal_title ?? suggestion.title;
           const displayNote = logged?.notes || suggestion.portion_cue;
@@ -281,6 +326,27 @@ export function MealsView({
             {savingCheckin ? "Saving..." : "Log Weekly Check-In"}
           </button>
         </form>
+
+        {chartPoints.length >= 2 && (
+          <div className="mt-4 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3">
+            <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--muted)]">
+              <span>Weight Trend</span>
+              <span className="font-mono-num">
+                Goal: {profile.target_weight_kg} kg
+              </span>
+            </div>
+            <svg viewBox="0 0 240 52" className="h-12 w-full" aria-label="Weight trend chart">
+              <polyline
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                points={svgPoints}
+              />
+            </svg>
+          </div>
+        )}
 
         {measurements.length > 0 && (
           <div className="mt-4 space-y-1.5 border-t border-[var(--border)] pt-3">

@@ -14,18 +14,21 @@ import type {
   WorkoutSession,
 } from "@/lib/types";
 import { getDefaultPlanForLevel } from "@/lib/catalog";
+import { mergeSyncedSteps } from "@/lib/fitness-logic";
 
 export interface FitnessStore {
   getProfile(): Promise<UserProfile>;
   updateProfile(patch: Partial<UserProfile>): Promise<UserProfile>;
   getDailyLog(date: string): Promise<DailyLog | null>;
   upsertDailyLog(date: string, patch: Partial<DailyLog>): Promise<DailyLog>;
+  syncDailySteps(date: string, incomingSteps: number, source: "shortcut" | "manual_add" | "manual_set"): Promise<DailyLog>;
   listRecentLogs(limit?: number): Promise<DailyLog[]>;
   getWorkoutPlans(): Promise<WorkoutPlanDay[]>;
   saveWorkoutPlans(days: WorkoutPlanDay[]): Promise<WorkoutPlanDay[]>;
   logWorkoutSession(session: Omit<WorkoutSession, "id" | "completed_at">): Promise<WorkoutSession>;
   getMealLogs(date: string): Promise<MealLog[]>;
   upsertMealLog(entry: Omit<MealLog, "id" | "logged_at">): Promise<MealLog>;
+  clearPlannedMealLogs(date: string): Promise<void>;
   getMeasurements(limit?: number): Promise<MeasurementLog[]>;
   addMeasurement(entry: Omit<MeasurementLog, "id" | "created_at">): Promise<MeasurementLog>;
   getPushSubscriptions(): Promise<PushSubscriptionRecord[]>;
@@ -129,6 +132,15 @@ export function createLocalStore(filePath: string): FitnessStore {
       writeDb(db);
       return db.dailyLogs[date];
     },
+    async syncDailySteps(date, incomingSteps, source) {
+      const existing = await this.getDailyLog(date);
+      const merged = mergeSyncedSteps(existing?.steps ?? 0, incomingSteps, source);
+      return this.upsertDailyLog(date, {
+        steps: merged,
+        steps_source: source === "shortcut" ? "shortcut" : "manual",
+        ...(source === "shortcut" ? { steps_synced_at: new Date().toISOString() } : {}),
+      });
+    },
     async listRecentLogs(limit = 30) {
       const logs = Object.values(readDb().dailyLogs);
       return logs.sort((a, b) => b.date.localeCompare(a.date)).slice(0, limit);
@@ -173,6 +185,11 @@ export function createLocalStore(filePath: string): FitnessStore {
       else db.mealLogs.push(record);
       writeDb(db);
       return record;
+    },
+    async clearPlannedMealLogs(date) {
+      const db = readDb();
+      db.mealLogs = db.mealLogs.filter((m) => !(m.date === date && m.status === "planned"));
+      writeDb(db);
     },
     async getMeasurements(limit = 24) {
       return [...readDb().measurements]
@@ -242,60 +259,109 @@ export function createLocalStore(filePath: string): FitnessStore {
 function createSupabaseStore(client: SupabaseClient): FitnessStore {
   return {
     async getProfile() {
-      const { data } = await client.from("user_profile").select("*").eq("id", 1).maybeSingle();
+      const { data, error } = await client.from("user_profile").select("*").eq("id", 1).maybeSingle();
+      if (error) throw error;
       if (data) return data as UserProfile;
       const fallback = defaultProfile();
-      await client.from("user_profile").upsert(fallback);
-      return fallback;
+      const { data: inserted, error: insErr } = await client
+        .from("user_profile")
+        .upsert(fallback, { onConflict: "id" })
+        .select("*")
+        .single();
+      if (insErr) throw insErr;
+      return inserted as UserProfile;
     },
     async updateProfile(patch) {
-      const current = await this.getProfile();
-      const next = { ...current, ...patch, id: 1, updated_at: new Date().toISOString() };
-      const { data, error } = await client.from("user_profile").upsert(next).select("*").single();
+      const { data, error } = await client
+        .from("user_profile")
+        .update({ ...patch, updated_at: new Date().toISOString() })
+        .eq("id", 1)
+        .select("*")
+        .single();
       if (error) throw error;
       return data as UserProfile;
     },
     async getDailyLog(date) {
-      const { data } = await client.from("daily_logs").select("*").eq("date", date).maybeSingle();
+      const { data, error } = await client.from("daily_logs").select("*").eq("date", date).maybeSingle();
+      if (error) throw error;
       return (data as DailyLog | null) ?? null;
     },
     async upsertDailyLog(date, patch) {
+      const nowIso = new Date().toISOString();
       const existing = await this.getDailyLog(date);
-      const next: DailyLog = {
-        ...(existing ?? {
-          date,
-          steps: 0,
-          steps_source: "manual",
-          steps_synced_at: null,
-          water_glasses: 0,
-          last_water_at: null,
-          energy_mood: null,
-          workout_status: "pending",
-          streak_protected: false,
-          updated_at: new Date().toISOString(),
-        }),
-        ...patch,
+      if (existing) {
+        if (Object.keys(patch).length === 0) return existing;
+        const { data, error } = await client
+          .from("daily_logs")
+          .update({ ...patch, updated_at: nowIso })
+          .eq("date", date)
+          .select("*")
+          .single();
+        if (error) throw error;
+        return data as DailyLog;
+      }
+
+      const fresh: DailyLog = {
         date,
-        updated_at: new Date().toISOString(),
+        steps: 0,
+        steps_source: "manual",
+        steps_synced_at: null,
+        water_glasses: 0,
+        last_water_at: null,
+        energy_mood: null,
+        workout_status: "pending",
+        streak_protected: false,
+        ...patch,
+        updated_at: nowIso,
       };
-      const { data, error } = await client.from("daily_logs").upsert(next).select("*").single();
-      if (error) throw error;
-      return data as DailyLog;
+      const { data, error } = await client.from("daily_logs").insert(fresh).select("*").single();
+      if (!error) return data as DailyLog;
+      // Handle concurrent first-of-day insert cleanly by updating only the patched columns.
+      if (error.code === "23505") {
+        const { data: updated, error: updErr } = await client
+          .from("daily_logs")
+          .update({ ...patch, updated_at: nowIso })
+          .eq("date", date)
+          .select("*")
+          .single();
+        if (updErr) throw updErr;
+        return updated as DailyLog;
+      }
+      throw error;
+    },
+    async syncDailySteps(date, incomingSteps, source) {
+      const { data, error } = await client.rpc("sync_daily_steps", {
+        p_date: date,
+        p_steps: Math.round(incomingSteps),
+        p_source: source,
+      });
+      if (!error && data) return data as DailyLog;
+      // Fallback when DB function isn't migrated yet
+      const existing = await this.getDailyLog(date);
+      const merged = mergeSyncedSteps(existing?.steps ?? 0, incomingSteps, source);
+      return this.upsertDailyLog(date, {
+        steps: merged,
+        steps_source: source === "shortcut" ? "shortcut" : "manual",
+        ...(source === "shortcut" ? { steps_synced_at: new Date().toISOString() } : {}),
+      });
     },
     async listRecentLogs(limit = 30) {
-      const { data } = await client
+      const { data, error } = await client
         .from("daily_logs")
         .select("*")
         .order("date", { ascending: false })
         .limit(limit);
+      if (error) throw error;
       return (data as DailyLog[]) ?? [];
     },
     async getWorkoutPlans() {
-      const { data } = await client.from("workout_plans").select("*").order("day_index", { ascending: true });
+      const { data, error } = await client.from("workout_plans").select("*").order("day_index", { ascending: true });
+      if (error) throw error;
       if (data && data.length > 0) return data as WorkoutPlanDay[];
       const profile = await this.getProfile();
       const defaults = getDefaultPlanForLevel(profile.fitness_level);
-      await client.from("workout_plans").upsert(defaults);
+      const { error: upErr } = await client.from("workout_plans").upsert(defaults);
+      if (upErr) throw upErr;
       return defaults;
     },
     async saveWorkoutPlans(days) {
@@ -313,7 +379,8 @@ function createSupabaseStore(client: SupabaseClient): FitnessStore {
       return data as WorkoutSession;
     },
     async getMealLogs(date) {
-      const { data } = await client.from("meal_logs").select("*").eq("date", date);
+      const { data, error } = await client.from("meal_logs").select("*").eq("date", date);
+      if (error) throw error;
       return (data as MealLog[]) ?? [];
     },
     async upsertMealLog(entry: { date: string; slot: MealSlot; meal_title: string; diet_tag: UserProfile["diet_type"]; status: MealLog["status"]; notes: string }) {
@@ -325,12 +392,21 @@ function createSupabaseStore(client: SupabaseClient): FitnessStore {
       if (error) throw error;
       return data as MealLog;
     },
+    async clearPlannedMealLogs(date) {
+      const { error } = await client
+        .from("meal_logs")
+        .delete()
+        .eq("date", date)
+        .eq("status", "planned");
+      if (error) throw error;
+    },
     async getMeasurements(limit = 24) {
-      const { data } = await client
+      const { data, error } = await client
         .from("measurement_logs")
         .select("*")
         .order("date", { ascending: false })
         .limit(limit);
+      if (error) throw error;
       return (data as MeasurementLog[]) ?? [];
     },
     async addMeasurement(entry) {
@@ -340,7 +416,8 @@ function createSupabaseStore(client: SupabaseClient): FitnessStore {
       return data as MeasurementLog;
     },
     async getPushSubscriptions() {
-      const { data } = await client.from("push_subscriptions").select("*");
+      const { data, error } = await client.from("push_subscriptions").select("*");
+      if (error) throw error;
       return (data as PushSubscriptionRecord[]) ?? [];
     },
     async savePushSubscription(sub) {
@@ -362,11 +439,12 @@ function createSupabaseStore(client: SupabaseClient): FitnessStore {
         .eq("endpoint", endpoint);
     },
     async getChatMessages(limit = 40) {
-      const { data } = await client
+      const { data, error } = await client
         .from("chat_messages")
         .select("*")
         .order("created_at", { ascending: false })
         .limit(limit);
+      if (error) throw error;
       return ((data as ChatMessage[]) ?? []).reverse();
     },
     async addChatMessage(role, content) {

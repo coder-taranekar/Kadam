@@ -95,3 +95,47 @@ create table if not exists public.chat_messages (
   content text not null,
   created_at timestamptz not null default now()
 );
+
+-- Atomic monotonic step sync for concurrent Apple Shortcuts / manual updates
+create or replace function public.sync_daily_steps(
+  p_date date,
+  p_steps integer,
+  p_source text
+) returns public.daily_logs
+language plpgsql
+security definer
+as $$
+declare
+  v_row public.daily_logs;
+begin
+  insert into public.daily_logs (date, steps, steps_source, steps_synced_at, updated_at)
+  values (
+    p_date,
+    greatest(0, p_steps),
+    case when p_source = 'shortcut' then 'shortcut' else 'manual' end,
+    case when p_source = 'shortcut' then now() else null end,
+    now()
+  )
+  on conflict (date) do update set
+    steps = case
+      when p_source = 'shortcut' then greatest(public.daily_logs.steps, greatest(0, p_steps))
+      when p_source = 'manual_add' then greatest(0, public.daily_logs.steps + p_steps)
+      else greatest(0, p_steps)
+    end,
+    steps_source = case when p_source = 'shortcut' then 'shortcut' else 'manual' end,
+    steps_synced_at = case when p_source = 'shortcut' then now() else public.daily_logs.steps_synced_at end,
+    updated_at = now()
+  returning * into v_row;
+  return v_row;
+end;
+$$;
+
+-- Enable Row Level Security (app accesses Postgres exclusively via server-side service_role key)
+alter table public.user_profile enable row level security;
+alter table public.daily_logs enable row level security;
+alter table public.workout_plans enable row level security;
+alter table public.workout_sessions enable row level security;
+alter table public.meal_logs enable row level security;
+alter table public.measurement_logs enable row level security;
+alter table public.push_subscriptions enable row level security;
+alter table public.chat_messages enable row level security;

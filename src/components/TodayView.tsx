@@ -18,6 +18,7 @@ export function TodayView({
 }) {
   const { profile, todayLog, streak, plans } = data;
   const [busy, setBusy] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState("");
   const [customSteps, setCustomSteps] = useState("");
   const [showStepInput, setShowStepInput] = useState(false);
 
@@ -32,12 +33,17 @@ export function TodayView({
 
   async function setMood(mood: EnergyMood) {
     setBusy("mood");
+    setErrorMsg("");
     try {
-      await fetch("/api/dashboard", {
+      const res = await fetch("/api/dashboard", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ date: data.date, energy_mood: mood }),
       });
+      if (!res.ok) {
+        setErrorMsg("Could not update mood. Please retry.");
+        return;
+      }
       await onRefresh();
     } finally {
       setBusy(null);
@@ -46,12 +52,17 @@ export function TodayView({
 
   async function addSteps(amount: number, mode: "add" | "set" = "add") {
     setBusy("steps");
+    setErrorMsg("");
     try {
-      await fetch("/api/steps/manual", {
+      const res = await fetch("/api/steps/manual", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ date: data.date, steps: amount, mode }),
       });
+      if (!res.ok) {
+        setErrorMsg("Could not update steps. Please retry.");
+        return;
+      }
       setCustomSteps("");
       setShowStepInput(false);
       await onRefresh();
@@ -62,12 +73,17 @@ export function TodayView({
 
   async function changeWater(delta: number) {
     setBusy("water");
+    setErrorMsg("");
     try {
-      await fetch("/api/water", {
+      const res = await fetch("/api/water", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ date: data.date, delta }),
       });
+      if (!res.ok) {
+        setErrorMsg("Could not update water count. Please retry.");
+        return;
+      }
       await onRefresh();
     } finally {
       setBusy(null);
@@ -75,10 +91,24 @@ export function TodayView({
   }
 
   const isWorkoutDone =
-    todayLog.workout_status === "completed" || todayLog.workout_status === "lazy_completed";
+    todayLog.workout_status === "completed" ||
+    todayLog.workout_status === "lazy_completed" ||
+    todayLog.workout_status === "rest";
+
+  const syncedLabel = todayLog.steps_synced_at
+    ? `Synced ${new Date(todayLog.steps_synced_at).toLocaleTimeString([], {
+        hour: "numeric",
+        minute: "2-digit",
+      })} via iPhone Shortcut`
+    : "Manual log (pair Apple Shortcut in Setup)";
 
   return (
     <div className="animate-enter space-y-4">
+      {errorMsg && (
+        <p className="rounded-xl border border-[var(--accent)] bg-[var(--accent-soft)] px-3 py-2 text-xs font-medium text-[var(--accent)]">
+          {errorMsg}
+        </p>
+      )}
       {/* Greeting & Streak strip */}
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5">
         <div className="flex items-start justify-between gap-3">
@@ -161,11 +191,7 @@ export function TodayView({
                 / {profile.step_goal.toLocaleString("en-US")}
               </span>
             </div>
-            <p className="mt-1 text-xs text-[var(--muted)]">
-              {todayLog.steps_synced_at
-                ? `Synced via iPhone Shortcut`
-                : `Manual log (pair Apple Shortcut in Settings)`}
-            </p>
+            <p className="mt-1 text-xs text-[var(--muted)]">{syncedLabel}</p>
           </div>
 
           <div className="relative flex h-24 w-24 shrink-0 items-center justify-center">
@@ -307,7 +333,9 @@ export function TodayView({
               {isWorkoutDone
                 ? todayLog.workout_status === "lazy_completed"
                   ? "5-Min Lazy Rescue done — streak safe!"
-                  : "Routine completed today!"
+                  : todayLog.workout_status === "rest"
+                    ? "Rest day logged — streak safe!"
+                    : "Routine completed today!"
                 : `${todayPlan?.exercises.length ?? 4} gentle moves • ~15 mins`}
             </p>
           </div>

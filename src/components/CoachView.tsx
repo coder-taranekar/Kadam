@@ -23,6 +23,7 @@ export function CoachView({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState(initialPrompt ?? "");
   const [sending, setSending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -58,6 +59,7 @@ export function CoachView({
     setMessages((prev) => [...prev, tempUser]);
     setInput("");
     setSending(true);
+    setErrorMsg("");
 
     try {
       const res = await fetch("/api/chat", {
@@ -65,14 +67,22 @@ export function CoachView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: trimmed, date: data.date }),
       });
-      if (res.ok) {
-        const payload = (await res.json()) as { user: ChatMessage; reply: ChatMessage };
-        setMessages((prev) => [
-          ...prev.filter((m) => m.id !== tempUser.id),
-          payload.user,
-          payload.reply,
-        ]);
+      if (!res.ok) {
+        setMessages((prev) => prev.filter((m) => m.id !== tempUser.id));
+        setInput(trimmed);
+        setErrorMsg("Coach couldn't reply right now. Please try again.");
+        return;
       }
+      const payload = (await res.json()) as { user: ChatMessage; reply: ChatMessage };
+      setMessages((prev) => [
+        ...prev.filter((m) => m.id !== tempUser.id),
+        payload.user,
+        payload.reply,
+      ]);
+    } catch {
+      setMessages((prev) => prev.filter((m) => m.id !== tempUser.id));
+      setInput(trimmed);
+      setErrorMsg("Network error. Please try again.");
     } finally {
       setSending(false);
     }
@@ -133,6 +143,9 @@ export function CoachView({
       </div>
 
       {/* Starter chips */}
+      {errorMsg && (
+        <p className="mt-1 text-xs font-medium text-[var(--accent)]">{errorMsg}</p>
+      )}
       <div className="mt-2 flex gap-1.5 overflow-x-auto py-1">
         {STARTER_PROMPTS.map((chip) => (
           <button

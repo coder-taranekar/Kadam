@@ -157,4 +157,46 @@ describe("API route handlers", () => {
     expect(dashBody.todayLog.steps).toBe(7450);
     expect(dashBody.streak.currentStreak).toBeGreaterThanOrEqual(1);
   });
+
+  it("clears incompatible planned meal swaps when switching diet_type to veg", async () => {
+    const { createSessionCookieValue } = await import("@/lib/auth");
+    mockSessionToken = createSessionCookieValue();
+
+    const profileRoute = await import("@/app/api/profile/route");
+    const mealsRoute = await import("@/app/api/meals/route");
+    const dashboardRoute = await import("@/app/api/dashboard/route");
+
+    // Start as nonveg and swap dinner to nonveg planned meal
+    await profileRoute.PATCH(
+      new Request("http://localhost/api/profile", {
+        method: "PATCH",
+        body: JSON.stringify({ diet_type: "nonveg" }),
+      })
+    );
+    await mealsRoute.POST(
+      new Request("http://localhost/api/meals", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "swap",
+          date: "2026-12-05",
+          slot: "dinner",
+          meal_title: "Moong Dal Vegetable Khichdi + Curd",
+        }),
+      })
+    );
+
+    // Switch back to Pure Veg -> planned nonveg dinner must be cleared
+    await profileRoute.PATCH(
+      new Request("http://localhost/api/profile", {
+        method: "PATCH",
+        body: JSON.stringify({ diet_type: "veg" }),
+      })
+    );
+
+    const dashRes = await dashboardRoute.GET(new Request("http://localhost/api/dashboard?date=2026-12-05"));
+    const dash = await dashRes.json();
+    const plannedDinner = dash.mealLogs.find((m: { slot: string }) => m.slot === "dinner");
+    expect(plannedDinner).toBeUndefined();
+    expect(dash.suggestedMeals.dinner.diet_tag).toBe("veg");
+  });
 });

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   verifyPasscode,
   createSessionCookieValue,
@@ -17,6 +17,7 @@ describe("auth utilities", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     process.env = { ...prevEnv };
   });
 
@@ -37,6 +38,13 @@ describe("auth utilities", () => {
   it("rejects expired session cookies", () => {
     const expiredToken = createSessionCookieValue(Date.now() - 31 * 24 * 60 * 60 * 1000);
     expect(verifySessionCookieValue(expiredToken)).toBe(false);
+  });
+
+  it("returns false (never throws 500) when SESSION_SECRET is missing in production", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    delete process.env.SESSION_SECRET;
+    expect(() => verifySessionCookieValue(`${Date.now()}.deadbeef`)).not.toThrow();
+    expect(verifySessionCookieValue(`${Date.now()}.deadbeef`)).toBe(false);
   });
 
   it("verifies bearer tokens safely and fails closed when expected secret is missing", () => {

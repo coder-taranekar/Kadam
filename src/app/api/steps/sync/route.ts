@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 import { verifyBearerToken } from "@/lib/auth";
 import { getStore } from "@/lib/db";
 import { resolveDateParam } from "@/lib/route-helpers";
-import { mergeSyncedSteps } from "@/lib/fitness-logic";
 
 export async function POST(req: Request) {
   const ok = verifyBearerToken(
@@ -21,21 +20,17 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
+  if (body.steps === null || body.steps === undefined || String(body.steps).trim() === "") {
+    return NextResponse.json({ error: "Valid non-negative steps number required" }, { status: 400 });
+  }
+
   const parsedSteps = Number(body.steps);
   if (!Number.isFinite(parsedSteps) || parsedSteps < 0) {
     return NextResponse.json({ error: "Valid non-negative steps number required" }, { status: 400 });
   }
 
-  const store = getStore();
   const date = await resolveDateParam(body.date);
-  const existing = await store.getDailyLog(date);
-  const merged = mergeSyncedSteps(existing?.steps ?? 0, parsedSteps, "shortcut");
-
-  const log = await store.upsertDailyLog(date, {
-    steps: merged,
-    steps_source: "shortcut",
-    steps_synced_at: new Date().toISOString(),
-  });
+  const log = await getStore().syncDailySteps(date, parsedSteps, "shortcut");
 
   return NextResponse.json({ ok: true, log });
 }
