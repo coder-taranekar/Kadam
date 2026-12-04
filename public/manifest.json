@@ -1,0 +1,24 @@
+{
+  "name": "Kadam — Daily Rhythm & Fitness",
+  "short_name": "Kadam",
+  "description": "Personal iPhone fitness, 10K steps, Indian meal guide, water reminders, and Hinglish coach.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f6f0eb",
+  "theme_color": "#f6f0eb",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
