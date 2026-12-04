@@ -473,6 +473,12 @@ export function getStore(): FitnessStore {
     return cachedStore;
   }
 
+  if (process.env.VERCEL && !process.env.LOCAL_STORE_PATH?.trim()) {
+    throw new Error(
+      "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are missing. Add them in Vercel Environment Variables and Redeploy."
+    );
+  }
+
   const localPath = process.env.LOCAL_STORE_PATH?.trim() || path.join(process.cwd(), "data", "local-store.json");
   cachedStore = createLocalStore(localPath);
   return cachedStore;

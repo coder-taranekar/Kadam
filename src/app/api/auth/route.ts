@@ -23,16 +23,23 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Wrong passcode" }, { status: 401 });
   }
 
-  const token = createSessionCookieValue();
-  const res = NextResponse.json({ authenticated: true });
-  res.cookies.set(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-    maxAge: 30 * 24 * 60 * 60,
-  });
-  return res;
+  try {
+    const token = createSessionCookieValue();
+    const res = NextResponse.json({ authenticated: true });
+    res.cookies.set(SESSION_COOKIE_NAME, token, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: 30 * 24 * 60 * 60,
+    });
+    return res;
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Server auth config error" },
+      { status: 500 }
+    );
+  }
 }
 
 export async function DELETE() {

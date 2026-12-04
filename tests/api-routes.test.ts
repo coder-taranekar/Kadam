@@ -199,4 +199,16 @@ describe("API route handlers", () => {
     expect(plannedDinner).toBeUndefined();
     expect(dash.suggestedMeals.dinner.diet_tag).toBe("veg");
   });
+
+  it("reports non-sensitive config booleans and DB readiness on /api/health", async () => {
+    const healthRoute = await import("@/app/api/health/route");
+    const res = await healthRoute.GET();
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.ok).toBe(true);
+    expect(body.config.hasAppPasscode).toBe(true);
+    expect(body.config.hasSessionSecret).toBe(true);
+    expect(JSON.stringify(body)).not.toContain("9999");
+    expect(JSON.stringify(body)).not.toContain("api-test-session-secret");
+  });
 });

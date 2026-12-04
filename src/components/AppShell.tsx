@@ -16,6 +16,7 @@ type TabId = "today" | "workout" | "meals" | "coach";
 export function AppShell() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("today");
   const [workoutLazy, setWorkoutLazy] = useState(false);
@@ -23,18 +24,27 @@ export function AppShell() {
   const [showSettings, setShowSettings] = useState(false);
 
   const loadDashboard = useCallback(async () => {
-    const res = await fetch("/api/dashboard", { cache: "no-store" });
-    if (res.status === 401) {
-      setAuthenticated(false);
+    setLoadError("");
+    try {
+      const res = await fetch("/api/dashboard", { cache: "no-store" });
+      if (res.status === 401) {
+        setAuthenticated(false);
+        setAuthChecked(true);
+        return;
+      }
+      if (res.ok) {
+        const payload = (await res.json()) as DashboardPayload;
+        setData(payload);
+        setAuthenticated(true);
+      } else {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        setLoadError(errBody.error || `Server returned ${res.status}. Check Vercel env vars & Redeploy.`);
+      }
+    } catch {
+      setLoadError("Could not reach server. Please retry.");
+    } finally {
       setAuthChecked(true);
-      return;
     }
-    if (res.ok) {
-      const payload = (await res.json()) as DashboardPayload;
-      setData(payload);
-      setAuthenticated(true);
-    }
-    setAuthChecked(true);
   }, []);
 
   useEffect(() => {
@@ -58,6 +68,24 @@ export function AppShell() {
         <p className="font-mono-num text-xs uppercase tracking-widest text-[var(--muted)]">
           Loading Kadam...
         </p>
+      </main>
+    );
+  }
+
+  if (loadError && !data) {
+    return (
+      <main className="mx-auto flex min-h-dvh max-w-[430px] flex-col items-center justify-center gap-4 px-6 text-center">
+        <div className="rounded-2xl border border-[var(--accent)] bg-[var(--card)] p-6">
+          <p className="text-sm font-semibold text-[var(--accent)]">Setup / Server Error</p>
+          <p className="mt-2 text-xs leading-relaxed text-[var(--muted)]">{loadError}</p>
+          <button
+            type="button"
+            onClick={loadDashboard}
+            className="btn-press mt-4 min-h-[42px] rounded-xl bg-[var(--accent)] px-5 text-xs font-medium text-white"
+          >
+            Retry
+          </button>
+        </div>
       </main>
     );
   }
